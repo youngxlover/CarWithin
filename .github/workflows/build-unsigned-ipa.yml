@@ -15,6 +15,12 @@ on:
         default: Release
         type: choice
         options: [Release, Debug]
+      runner:
+        description: macOS runner label (switch if queues are long)
+        required: true
+        default: macos-15-intel
+        type: choice
+        options: [macos-15-intel, macos-15, macos-26-intel, macos-latest]
 
 permissions:
   contents: read
@@ -26,7 +32,7 @@ concurrency:
 jobs:
   ipa:
     name: Build iOS IPA on macOS
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     env:
       TDS_CAR_KIT_CONFIGURATION: ${{ inputs.configuration }}
