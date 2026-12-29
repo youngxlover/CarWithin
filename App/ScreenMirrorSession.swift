@@ -72,9 +72,9 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
         listener = nil
         receiveBuffer.removeAll()
         output.stop()
-        controller?.stopBroadcast { [weak self] _ in
+        controller?.finishBroadcast(handler: { [weak self] _ in
             DispatchQueue.main.async { self?.onConnectionChanged?(false) }
-        }
+        })
     }
 
     func requestKeyframe() {
