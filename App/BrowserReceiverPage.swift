@@ -98,7 +98,7 @@ const PERF={
  quality:{lagMs:700,queue:40,fast:0.8,faster:1.6,jump:4},
  speed:{lagMs:100,queue:5,fast:0.15,faster:0.4,jump:1}
 };
-let perfMode='auto',P=PERF.auto,showTouches=false;
+let perfMode='auto',P=PERF.auto,showTouches=false,sourceLabel='CarPlay',touchEnabled=true;
 // Hitches: skips to a keyframe or stall recoveries, newest last (ms timestamps).
 let hitches=[],lastStruggle=0;
 function hitch(reason){
@@ -327,7 +327,9 @@ function onText(m){
   updateMapCard({});
   if(m.page!==PAGE_VERSION){location.reload();return}
   if(PERF[m.perf]){perfMode=m.perf;P=PERF[m.perf]}
-  showTouches=!!m.showTouches;audioOffered=!!m.audio;ensureAudioPlayback();
+  sourceLabel=m.source||'CarPlay';touchEnabled=m.touchEnabled!==false;
+  touchLayer.style.pointerEvents=touchEnabled?'':'none';
+  showTouches=!!m.showTouches&&touchEnabled;audioOffered=!!m.audio;ensureAudioPlayback();
   // Plain HTTP cannot run WebCodecs; offer the HTTPS page when CarWithin serves one.
   if(!canWebCodecs&&location.protocol==='http:'&&m.securePort>0){fastLink.href='/https-setup';fastLink.hidden=false}
   return}
@@ -357,7 +359,7 @@ window.addEventListener('online',()=>{
 });
 function firstFrame(){
  if(shown)return;shown=true;attempt=0;hold.hidden=true;clearTimeout(firstFrameTimer);
- if(fmt)setStatus(`CarPlay ${fmt.width}×${fmt.height} · ${fmt.fps} · ${fmt.name} · ${connectionProtocol}`,'ok');wake();
+ if(fmt)setStatus(`${sourceLabel} ${fmt.width}×${fmt.height} · ${fmt.fps} · ${fmt.name} · ${connectionProtocol}`,'ok');wake();
  if(useWebCodecs)ensureAudioPlayback();
 }
 function tryMSE(m,reason){
@@ -394,7 +396,7 @@ function configureWC(m){
   wcConfiguring=false;wcPending=[];
   if(tryMSE(m,'低延迟解码不可用'))return;
   report('error','WebCodecs 不可用：'+e.message);teardown();
-  setStatus(m.name==='H.265'?'此浏览器无法播放 H.265。请在 CarWithin 改用 H.264 后重启 CarPlay。':'此浏览器无法解码当前 H.264。请试用 720P、30 FPS，或更新车机浏览器。','bad');
+  setStatus(m.name==='H.265'?'此浏览器无法播放 H.265。请在 CarWithin 改用 H.264 后重启'+sourceLabel+'。':'此浏览器无法解码当前 H.264。请试用 720P、30 FPS，或更新车机浏览器。','bad');
   retryTimer=setTimeout(()=>{retryTimer=0;boot()},15000);
  });
 }
@@ -511,7 +513,7 @@ function formatMSE(m){
  report('info',`${navigator.userAgent.slice(0,140)}；MSE ${m.codec} 支持=${ok}`);
  if(!ok){
   report('error',`不支持 ${mime}`);holdFrame();teardown();
-  setStatus(m.name==='H.265'?'此浏览器不支持 H.265。请在 CarWithin 改用 H.264 后重启 CarPlay。':'此浏览器不支持当前 H.264。请试用 720P、30 FPS，或更新车机浏览器。','bad');
+  setStatus(m.name==='H.265'?'此浏览器不支持 H.265。请在 CarWithin 改用 H.264 后重启'+sourceLabel+'。':'此浏览器不支持当前 H.264。请试用 720P、30 FPS，或更新车机浏览器。','bad');
   // Retry slowly: once the iPhone switches codec this page recovers by itself.
   if(!retryTimer)retryTimer=setTimeout(()=>{retryTimer=0;boot()},15000);return}
  try{source=media.addSourceBuffer(mime)}catch(e){restart('无法创建解码器：'+e.message);return}
@@ -664,12 +666,13 @@ function picture(){
  const s=Math.min(r.width/vw,r.height/vh),w=vw*s,h=vh*s;return{x0:r.left+(r.width-w)/2,y0:r.top+(r.height-h)/2,w,h}
 }
 function sendFingers(){
+ if(!touchEnabled)return;
  const p=picture(),points=[];
  for(const f of fingers.values())points.push({id:f.id,x:Math.max(0,Math.min(1,(f.cx-p.x0)/p.w)),y:Math.max(0,Math.min(1,(f.cy-p.y0)/p.h))});
  send({type:'touches',points});
 }
 touchLayer.addEventListener('pointerdown',e=>{
- if(fingers.size>=10)return;
+ if(!touchEnabled||fingers.size>=10)return;
  try{touchLayer.setPointerCapture(e.pointerId)}catch(_){}
  const f={id:nextFingerId,cx:e.clientX,cy:e.clientY,dot:null};nextFingerId=(nextFingerId+1)&255;
  if(showTouches){f.dot=document.createElement('div');f.dot.className='tp';document.body.appendChild(f.dot);moveDot(f)}

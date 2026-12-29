@@ -450,7 +450,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var publishedURL: String?
 
     private func refreshLocalAlias(force: Bool = false) {
-        let address = running && activeHTTPPort != nil && outputMode == .browser && videoOutputSwitch.isOn && aliasSwitch.isOn
+        let servesBrowser = screenMirrorActive || (outputMode == .browser && videoOutputSwitch.isOn)
+        let address = running && activeHTTPPort != nil && servesBrowser && aliasSwitch.isOn
             ? ReceiverConfiguration.wifiIPv4Address() : nil
         guard force || address != aliasAddress else { return }
         localAlias.stop()
@@ -494,6 +495,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var interruptionID: UUID?
     private var audioRecoveryTask: UIBackgroundTaskIdentifier = .invalid
     private let keepAliveSwitch = UISwitch()
+    private let iosScreenMirrorSwitch = UISwitch()
+    private let screenMirror = ScreenMirrorSession()
+    private var screenMirrorError: String?
+    private var screenMirrorActive: Bool { iosScreenMirrorSwitch.isOn && running }
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
         // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -1105,7 +1110,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }, for: .touchUpInside)
         versionNotice.isHidden = compatibility != .warnBeforeUpgrade || UIDevice.current.userInterfaceIdiom != .phone
             || UserDefaults.standard.bool(forKey: "dismissed274Notice")
-        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, versionNotice, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
+        let mirrorLabel = UILabel(); mirrorLabel.text = CWL("iOS 屏幕镜像")
+        mirrorLabel.font = .preferredFont(forTextStyle: .headline)
+        let mirrorSubtitle = UILabel()
+        mirrorSubtitle.text = CWL("启用后不再投放 CarPlay，改为把 iPhone 整个屏幕投送到局域网浏览器")
+        mirrorSubtitle.font = .preferredFont(forTextStyle: .footnote)
+        mirrorSubtitle.textColor = .secondaryLabel; mirrorSubtitle.numberOfLines = 0
+        let mirrorText = UIStackView(arrangedSubviews: [mirrorLabel, mirrorSubtitle])
+        mirrorText.axis = .vertical; mirrorText.spacing = 2
+        let mirrorRow = UIStackView(arrangedSubviews: [mirrorText, iosScreenMirrorSwitch])
+        mirrorRow.axis = .horizontal; mirrorRow.alignment = .center; mirrorRow.spacing = 12
+        iosScreenMirrorSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UserDefaults.standard.set(self.iosScreenMirrorSwitch.isOn, forKey: "iosScreenMirrorEnabled")
+            if self.running { self.stop() }
+            self.modeChanged()
+        }, for: .valueChanged)
+        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, versionNotice, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary, mirrorRow])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
@@ -2106,6 +2127,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
+        if iosScreenMirrorSwitch.isOn {
+            videoOutputSwitch.isEnabled = false
+            browserMapSwitch.isEnabled = false
+            videoOutputPortField.isEnabled = !running
+            secureVideoOutputPortField.isEnabled = !running
+            secureVideoOutputPortField.placeholder = String(defaultSecurePort)
+            portStatus.text = browserPortError ?? (running ? CWL("停止屏幕镜像后可修改端口。") : CWL("启动屏幕镜像后即可打开上方地址。"))
+            for card in [zeehoCard, ninebotCard, motorcycleCard, cfmotoCard, eylinkCard, tailingCard, carLinkCard, carLifeCard, airPlayCard] {
+                card.isHidden = true
+            }
+            browserCard.isHidden = false
+            refreshBrowserAddressLabels()
+            secureBrowserDisclosure.configuration?.image = UIImage(systemName: httpsExpanded ? "chevron.up" : "chevron.down")
+            secureBrowserDisclosure.accessibilityValue = httpsExpanded ? CWL("已展开") : CWL("已折叠")
+            secureBrowserRow.isHidden = !httpsExpanded
+            if !running {
+                browserViewersLabel.text = CWL("启动后最多 {1} 台同时观看。", [String(describing: VideoOutputServer.maximumViewers)])
+            }
+            return
+        }
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
         browserMapSwitch.isEnabled = !running
         for menu in [projectionMenu, dashboardMenu, ratioMenu, screenMenu] { menu.isEnabled = !running && !waitingForNetwork }
@@ -2676,10 +2717,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 log(CWL("已从内置资源载入 MFi 身份，ECDSA 自检通过"))
             }
             startButton.isEnabled = true
-            statusLabel.text = CWL("可以开始连接")
+            statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("可以开始屏幕镜像") : CWL("可以开始连接")
         } catch {
             identity = nil
-            statusLabel.text = CWL("尚未导入有效的 MFi 身份"); startButton.isEnabled = false
+            statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("屏幕镜像无需 MFi 身份") : CWL("尚未导入有效的 MFi 身份")
+            startButton.isEnabled = iosScreenMirrorSwitch.isOn
             log(CWL("请通过 Documents/IdentityImport 导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
             if importing { saveIdentityImportResult("failure: \(error.localizedDescription)") }
         }
@@ -2744,9 +2786,49 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log("无极 250RR · 已停止测试图案")
     }
 
+    private func startScreenMirror() {
+        view.endEditing(true)
+        refreshNetworkAddresses()
+        guard let address = ReceiverConfiguration.localIPv4Addresses().first else {
+            statusLabel.text = CWL("请先连接 Wi-Fi，再启动屏幕镜像。")
+            return
+        }
+        if let error = browserPortError {
+            statusLabel.text = error
+            revealSettings(output: true)
+            return
+        }
+        let outputPort: UInt16 = browserPort ?? 9888
+        let httpsPort: UInt16? = secureBrowserPort
+        var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
+            ssid: ssidField.text ?? "", password: "", wifiChannel: 36, audioEnabled: false,
+            videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
+            deviceID: ReceiverConfiguration.persistentDeviceID())
+        config.browserPerformance = BrowserPerformance.allCases.indices.contains(performanceControl.selectedSegmentIndex)
+            ? BrowserPerformance.allCases[performanceControl.selectedSegmentIndex] : .auto
+        do { try config.validate(requiresWiFiCredentials: false) } catch {
+            statusLabel.text = error.localizedDescription
+            log(CWL("无法启动屏幕镜像：{1}", [String(describing: error.localizedDescription)]))
+            return
+        }
+        if keepAliveSwitch.isOn { keepAlive.start() }
+        screenMirrorError = nil
+        running = true
+        modeControl.isEnabled = false
+        setEditing(false)
+        startButton.setTitle(CWL("停止屏幕镜像"), for: .normal)
+        startButton.configuration?.image = UIImage(systemName: "stop.fill")
+        statusLabel.text = CWL("正在启动屏幕镜像…")
+        UIApplication.shared.isIdleTimerDisabled = true
+        log(CWL("iOS 屏幕镜像已启动，浏览器端口 {1}", [String(describing: outputPort)]))
+        screenMirror.start(configuration: config)
+        screenMirror.presentBroadcast(from: self)
+    }
+
     @objc private func toggleReceiver() {
         invalidateInstrumentScan()
         if running || waitingForNetwork { stop(); return }
+        if iosScreenMirrorSwitch.isOn { startScreenMirror(); return }
         if unsupportedLocal && modeControl.selectedSegmentIndex == 1 && !projectionStyle.standalone {
             statusLabel.text = unsupportedMessage
             return
@@ -3263,6 +3345,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
+        let wasScreenMirror = screenMirrorActive
+        if wasScreenMirror { screenMirror.stop() }
         activeHTTPPort = nil
         refreshLocalAlias()
         dashboardLocation.stop()
@@ -3335,8 +3419,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeControl.isEnabled = true
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
-        statusLabel.text = identity == nil && !projectionStyle.standalone ? CWL("需要导入 MFi 身份") : CWL("已停止")
-        log(CWL("CarPlay 接收已停止"))
+        if wasScreenMirror {
+            statusLabel.text = screenMirrorError ?? CWL("屏幕镜像已停止")
+            log(CWL("iOS 屏幕镜像已停止"))
+        } else {
+            statusLabel.text = identity == nil && !projectionStyle.standalone ? CWL("需要导入 MFi 身份") : CWL("已停止")
+            log(CWL("CarPlay 接收已停止"))
+        }
     }
 
     private func clearStartupHint() {
@@ -3470,6 +3559,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func modeChanged() {
         stopVogeTestPattern()
+        if iosScreenMirrorSwitch.isOn {
+            ensureInstrumentAutoStartTimer()
+            receiverBrowser.stop(); remoteTarget = nil
+            receiverPicker.isHidden = true
+            heading.attributedText = NSAttributedString(string: CWL("iOS 屏幕镜像"))
+            explanation.text = CWL("把 iPhone 整个屏幕投送到局域网浏览器，不再启动 CarPlay，也不需要 MFi 身份。")
+            connectionHelp.text = CWL("在同一 Wi-Fi 打开浏览器接收页；启动后请在系统弹窗中允许屏幕录制。")
+            refreshNetworkSummary()
+            refreshVideoOutputSummary()
+            iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
+            headUnitOutput.isEnabled = false
+            startButton.isEnabled = true
+            startButton.configuration?.image = UIImage(systemName: running ? "stop.fill" : "play.fill")
+            startButton.setTitle(running ? CWL("停止屏幕镜像") : CWL("启动屏幕镜像"), for: .normal)
+            statusLabel.text = running ? CWL("屏幕镜像运行中") : CWL("准备就绪（无需 MFi 身份）")
+            return
+        }
+        iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
         ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
@@ -3528,7 +3635,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         driveControl.isEnabled = value
         bluetoothSetupSwitch.isEnabled = value
         transportProbeButton.isEnabled = value
-        headUnitOutput.isEnabled = value
+        headUnitOutput.isEnabled = value && !iosScreenMirrorSwitch.isOn
+        iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
         vogeTestPatternButton.isEnabled = value
         zeehoAddressField.isEnabled = value
         zeehoSEPlusAddressField.isEnabled = value
@@ -3561,6 +3669,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard running else { return }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
+        guard !screenMirrorActive else { return }
         if pausesLocalPreviewWhenInactive {
             receiver.setLocalVideoEnabled(false)
             skippedLocalVideo = true
@@ -3676,6 +3785,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         requestRestart(reason: lightLevel == 1 ? CWL("画面卡顿，改用 30 FPS") : CWL("画面卡顿，改用 720P"))
     }
     private func requestRestart(reason: String) {
+        guard !screenMirrorActive else { return }
         guard autoRestarts < 2 else { log(CWL("本次连接已自动重启 2 次，不再重启：{1}", [String(describing: reason)])); return }
         // Restarting off screen would drop the background keep-alive; wait until the app is back.
         guard UIApplication.shared.applicationState == .active else {
@@ -3684,7 +3794,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         restartCarPlay(reason: reason, forPerformance: true)
     }
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil) {
-        guard running, modeControl.selectedSegmentIndex == 1 else { return }
+        guard running, !screenMirrorActive, modeControl.selectedSegmentIndex == 1 else { return }
         if audioBusy {
             // Keep the working video link intact during Siri and calls. A user stop
             // clears the deferred request. A lost listener takes precedence over UI changes.
@@ -3866,6 +3976,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 log("后台保持暂时中断，等待音频会话恢复，电池轮询和投屏可能暂停")
             }
         }
+        if screenMirrorActive {
+            if canRunInBackground {
+                if keepAlive.isPlaying { log(CWL("App 已进入后台，屏幕镜像继续运行")) }
+            } else {
+                log(CWL("App 已进入后台且没有后台保持，iOS 会挂起 App，已停止屏幕镜像"))
+                stop()
+            }
+            return
+        }
         if canRunInBackground {
             if outputMode == .kove800XTravel24 {
                 receiver.kove24EnteringBackground()
@@ -4017,6 +4136,24 @@ extension ReceiverViewController {
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
+        iosScreenMirrorSwitch.isOn = defaults.bool(forKey: "iosScreenMirrorEnabled")
+        screenMirror.onLog = { [weak self] message in self?.log(message) }
+        screenMirror.onState = { [weak self] message in self?.statusLabel.text = message }
+        screenMirror.onHTTPPort = { [weak self] port in
+            guard let self else { return }
+            self.activeHTTPPort = port
+            self.refreshLocalAlias()
+            self.refreshNetworkSummary()
+            self.refreshVideoOutputSummary()
+        }
+        screenMirror.onFirstFrame = { [weak self] in self?.journal.mark(.keyframe) }
+        screenMirror.onFailure = { [weak self] message in
+            guard let self else { return }
+            self.screenMirrorError = message
+            self.statusLabel.text = message
+            self.log(message)
+            DispatchQueue.main.async { self.stop() }
+        }
         automaticVehiclePresetUpdate.isOn = defaults.object(forKey: Self.vehiclePresetAutoUpdateKey) as? Bool ?? true
         automaticVehiclePresetUpdate.addTarget(self, action: #selector(vehiclePresetUpdateSwitchChanged), for: .valueChanged)
         reloadVehiclePresets()

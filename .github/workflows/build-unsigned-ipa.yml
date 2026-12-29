@@ -1,0 +1,48 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing:
+        description: Code signature mode
+        required: true
+        default: unsigned
+        type: choice
+        options: [unsigned, adhoc]
+      configuration:
+        description: Build configuration
+        required: true
+        default: Release
+        type: choice
+        options: [Release, Debug]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: Build iOS IPA on macOS
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TDS_CAR_KIT_CONFIGURATION: ${{ inputs.configuration }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate Xcode project and build IPA
+        run: |
+          args=()
+          if [ "${{ inputs.signing }}" = "adhoc" ]; then args+=(--adhoc); fi
+          bash Tools/build_unsigned_ipa.sh "${args[@]}"
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TDSCarKit-${{ inputs.signing }}-${{ inputs.configuration }}
+          path: build/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 14

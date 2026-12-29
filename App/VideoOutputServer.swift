@@ -112,6 +112,10 @@ final class VideoOutputServer {
     private var performance: BrowserPerformance = .auto
     private var showTouches = false
     private var browserAudio = false
+    /// Displayed in browser status messages; defaults to CarPlay for the original receiver.
+    private var sourceName = CWL("CarPlay")
+    /// False for iOS screen mirror mode: public iOS APIs cannot inject touches into other apps.
+    private var touchEnabled = true
     private var hls: CarPlayHLS?
     private var hlsKeyframeTimer: DispatchSourceTimer?
     #if DEBUG
@@ -124,13 +128,47 @@ final class VideoOutputServer {
 
     func start(port: UInt16, securePort: UInt16? = nil, width: Int, height: Int, fps: Int,
                performance: BrowserPerformance = .auto, showTouches: Bool = false, preferredViewer: UUID? = nil,
-               browserAudio: Bool = false, mapEnabled: Bool = false, airPlayStreamID: UUID? = nil, airPlayAddress: String? = nil) {
+               browserAudio: Bool = false, mapEnabled: Bool = false, airPlayStreamID: UUID? = nil, airPlayAddress: String? = nil,
+               sourceName: String? = nil, touchEnabled: Bool = true) {
         queue.async { [weak self] in
-            self?.mapEnabled = mapEnabled
-            self?.performance = performance; self?.showTouches = showTouches
-            self?.startOnQueue(port: port, securePort: securePort, width: width, height: height, fps: fps,
-                               preferredViewer: preferredViewer, browserAudio: browserAudio, airPlayStreamID: airPlayStreamID,
-                               airPlayAddress: airPlayAddress)
+            guard let self else { return }
+            self.mapEnabled = mapEnabled
+            self.performance = performance
+            self.showTouches = showTouches && touchEnabled
+            self.sourceName = sourceName ?? CWL("CarPlay")
+            self.touchEnabled = touchEnabled
+            self.startOnQueue(port: port, securePort: securePort, width: width, height: height, fps: fps,
+                              preferredViewer: preferredViewer, browserAudio: browserAudio, airPlayStreamID: airPlayStreamID,
+                              airPlayAddress: airPlayAddress)
+        }
+    }
+
+    /// Adapts the browser output format when a video source (such as ReplayKit) changes its
+    /// picture size or codec mid-stream. Existing viewers restart cleanly at the next keyframe.
+    func reconfigure(width: Int, height: Int, fps: Int, codec: VideoCodec, reason: String) {
+        guard width > 0, height > 0, fps > 0 else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            let dimensionsChanged = self.width != width || self.height != height || self.fps != fps
+            let codecChanged = self.parameters.codec != codec
+            self.width = width; self.height = height; self.fps = fps
+            if codecChanged {
+                self.resetStream(codec: codec, reason: reason)
+            } else if dimensionsChanged {
+                if self.parameters.isComplete {
+                    self.format = try? FragmentedMP4.format(parameters: self.parameters,
+                                                            width: width, height: height, fps: fps)
+                    self.decoderRecord = try? self.parameters.decoderConfigurationRecord()
+                } else { self.format = nil; self.decoderRecord = nil }
+                self.gop.removeAll(); self.gopBytes = 0
+                for client in self.clients.values {
+                    client.waitingForIDR = true
+                    client.streamStarted = false
+                    client.skippingToIDR = false
+                }
+                self.onKeyframeRequest?(CWL("{1} 画面尺寸变化", [reason]))
+                self.onLog?(reason)
+            }
         }
     }
 
@@ -433,7 +471,8 @@ final class VideoOutputServer {
         sendRaw("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n", to: client)
         // Tells an HTTP page where the low-latency HTTPS page is, and lets an outdated page reload.
         sendJSON(["type": "hello", "page": BrowserReceiverPage.version, "securePort": Int(securePort ?? 0),
-                  "controls": CarPlayControl.allCases.map(\.rawValue),
+                  "source": sourceName, "touchEnabled": touchEnabled,
+                  "controls": touchEnabled ? CarPlayControl.allCases.map(\.rawValue) : [],
                   "perf": performance.rawValue, "showTouches": showTouches, "audio": browserAudio], to: client)
         sendMapCard(to: [client])
         report(CWL("{1} 已连接浏览器{2}（共 {3} 台）", [String(describing: client.peer), String(describing: client.secure ? "（HTTPS）" : ""), String(describing: viewerCount)]))
@@ -470,7 +509,7 @@ final class VideoOutputServer {
             }
             client.webCodecs = webCodecs
             client.usesAudioClock = browserAudio && object["audioClock"] as? Bool == true
-            sendJSON(["type": "status", "text": CWL("已连接 CarWithin，正在等待关键帧")], to: client)
+            sendJSON(["type": "status", "text": CWL("已连接 CarWithin（{1}），正在等待关键帧", [sourceName])], to: client)
             replayGOP(to: client)
         case "audio":
             client.wantsAudio = client.usesAudioClock && object["enabled"] as? Bool == true
@@ -485,6 +524,7 @@ final class VideoOutputServer {
             onLog?(CWL("浏览器 {1} {2}：{3}", [String(describing: client.peer), String(describing: type == "error" ? CWL("错误") : CWL("信息")), String(describing: text.prefix(300))]))
         case "touches":
             // Every finger this viewer currently holds; fingers missing from the list are released.
+            guard touchEnabled else { break }
             guard let list = object["points"] as? [[String: Any]], list.count <= 10 else { throw WebSocketError.invalidTouch }
             let points = try list.map { item -> TouchPoint in
                 guard let id = item["id"] as? Int, let x = item["x"] as? Double, let y = item["y"] as? Double,
@@ -497,7 +537,8 @@ final class VideoOutputServer {
             client.touching = !points.isEmpty
             onTouches?(client.id.uuidString, points)
         case "control":
-            guard let name = object["name"] as? String, let control = CarPlayControl(rawValue: name) else { break }
+            guard touchEnabled, let name = object["name"] as? String,
+                  let control = CarPlayControl(rawValue: name) else { break }
             onControl?(control)
         case "display":
             guard client.browserReady else { break }
@@ -620,7 +661,7 @@ final class VideoOutputServer {
             for item in gop { deliver(item, to: client) }
             return
         }
-        // CarPlay sends a keyframe only at stream start, so a late viewer must ask for one.
+        // Video sources may send keyframes infrequently, so a late viewer must ask for one.
         onKeyframeRequest?(CWL("{1} 新连接", [String(describing: client.peer)]))
         let run = generation
         queue.asyncAfter(deadline: .now() + 2.5) { [weak self, weak client] in
@@ -691,7 +732,7 @@ final class VideoOutputServer {
                 if !client.webCodecs {
                     sendWebSocket(Data([BrowserPacket.initialization.rawValue]), payload: format.initializationSegment, opcode: 2, to: client)
                 }
-                report(CWL("{1} 已开始显示 CarPlay（{2}{3}）", [String(describing: client.peer), String(describing: parameters.codec.displayName), String(describing: client.webCodecs ? CWL("，低延迟") : "")]))
+                report(CWL("{1} 已开始显示{2}（{3}{4}）", [String(describing: client.peer), sourceName, String(describing: parameters.codec.displayName), String(describing: client.webCodecs ? CWL("，低延迟") : "")]))
             }
             if client.webCodecs {
                 var header = Data([keyframe ? BrowserPacket.keyframe.rawValue : BrowserPacket.delta.rawValue])
@@ -799,7 +840,7 @@ final class VideoOutputServer {
     private func remove(_ client: Client, reason: String?) {
         guard clients.removeValue(forKey: client.id) != nil else { return }
         if client.mode == .webSocket { updatePrimaryDisplay() }
-        if client.touching { onTouches?(client.id.uuidString, []); client.touching = false }
+        if touchEnabled, client.touching { onTouches?(client.id.uuidString, []); client.touching = false }
         if let reason { report(reason) }
         else if client.mode != .request { report(CWL("{1} 已断开（剩余 {2} 台）", [String(describing: client.peer), String(describing: viewerCount)])) }
     }
@@ -830,7 +871,7 @@ final class VideoOutputServer {
         airPlayRequestDiagnostics.removeAll()
         #endif
         for client in Array(clients.values) {
-            if client.touching { onTouches?(client.id.uuidString, []) }
+            if touchEnabled, client.touching { onTouches?(client.id.uuidString, []) }
             client.connection.cancel()
         }
         clients.removeAll()
