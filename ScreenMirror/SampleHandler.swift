@@ -80,7 +80,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
         let parameters = NWParameters(tls: nil, tcp: tcp)
         let candidate = NWConnection(host: NWEndpoint.Host("127.0.0.1"),
-                                     port: NWEndpoint.Port(integerLiteral: Int(ScreenMirrorWire.port)),
+                                     port: NWEndpoint.Port(integerLiteral: ScreenMirrorWire.port),
                                      using: parameters)
         connection = candidate
         commandBuffer.removeAll(keepingCapacity: true)
@@ -97,7 +97,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 break
             }
         }
-        candidate.start(queue: .global(qos: .userInitiated))
+        candidate.start(queue: DispatchQueue.global(qos: .userInitiated))
     }
 
     private func scheduleReconnect(run: UUID) {
@@ -228,7 +228,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
         var length = 0
-        var pointer: UnsafeMutablePointer?
+        var pointer: UnsafeMutablePointer<Int8>?
         guard CMBlockBufferGetDataPointer(dataBuffer, atOffset: 0, lengthAtOffsetOut: nil,
                                           totalLengthOut: &length, dataPointerOut: &pointer) == noErr,
               let pointer else { return }

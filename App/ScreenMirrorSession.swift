@@ -117,7 +117,7 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
         parameters.allowLocalEndpointReuse = true
         do {
             let candidate = try NWListener(using: parameters,
-                                           on: NWEndpoint.Port(integerLiteral: Int(ScreenMirrorWire.port)))
+                                           on: NWEndpoint.Port(integerLiteral: ScreenMirrorWire.port))
             listener = candidate
             candidate.stateUpdateHandler = { [weak self] state in
                 guard let self, self.active, self.generation == run, self.listener === candidate else { return }
