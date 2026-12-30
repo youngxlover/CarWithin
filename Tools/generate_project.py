@@ -62,11 +62,17 @@ for path in sorted(root.glob('App/Support/*')):
     refs.append(ref)
     resource_builds.append(add('build:'+relative, f'isa = PBXBuildFile; fileRef = {ref};'))
 # Bundle any staged MFi identity files at the app bundle root so the app can load them directly.
+# A dedicated group with path App/BundledIdentity makes Xcode copy the files to the bundle root
+# instead of an App/BundledIdentity subdirectory.
+identity_refs = []
 for path in sorted(root.glob('App/BundledIdentity/*')):
     relative = path.relative_to(root).as_posix()
-    ref = add('ref:'+relative, f'isa = PBXFileReference; lastKnownFileType = file; path = {q(relative)}; sourceTree = "<group>";')
-    refs.append(ref)
+    ref = add('ref:'+relative, f'isa = PBXFileReference; lastKnownFileType = file; path = {q(path.name)}; sourceTree = "<group>";')
+    identity_refs.append(ref)
     resource_builds.append(add('build:'+relative, f'isa = PBXBuildFile; fileRef = {ref};'))
+identity_group = None
+if identity_refs:
+    identity_group = add('identity-group', f'isa = PBXGroup; name = BundledIdentity; path = App/BundledIdentity; children = ({",".join(identity_refs)},); sourceTree = "<group>";')
 product = add('product', 'isa = PBXFileReference; explicitFileType = wrapper.application; path = TDSCarKit.app; sourceTree = BUILT_PRODUCTS_DIR;')
 widget_product = add('widget-product', 'isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = ProjectionWidget.appex; sourceTree = BUILT_PRODUCTS_DIR;')
 mirror_product = add('mirror-product', 'isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = ScreenMirror.appex; sourceTree = BUILT_PRODUCTS_DIR;')
@@ -101,7 +107,11 @@ add('embed-extensions', f'isa = PBXCopyFilesBuildPhase; buildActionMask = 214748
 add('mirror-proxy', f'isa = PBXContainerItemProxy; containerPortal = {uid("project")}; proxyType = 1; remoteGlobalIDString = {uid("mirror-target")}; remoteInfo = ScreenMirror;')
 add('mirror-dependency', f'isa = PBXTargetDependency; target = {uid("mirror-target")}; targetProxy = {uid("mirror-proxy")};')
 products = add('products', f'isa = PBXGroup; name = Products; children = ({product},{widget_product},{mirror_product},); sourceTree = "<group>";')
-add('group', f'isa = PBXGroup; children = ({",".join(refs + [products])},); sourceTree = "<group>";')
+group_children = list(refs)
+if identity_group:
+    group_children.append(identity_group)
+group_children.append(products)
+add('group', f'isa = PBXGroup; children = ({",".join(group_children)},); sourceTree = "<group>";')
 add('sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(builds)},); runOnlyForDeploymentPostprocessing = 0;')
 add('resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(resource_builds)},); runOnlyForDeploymentPostprocessing = 0;')
 package_ref = add('easyconn-package', 'isa = XCLocalSwiftPackageReference; relativePath = Vendor/OpenCfMotoKit;')

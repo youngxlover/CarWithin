@@ -450,7 +450,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var publishedURL: String?
 
     private func refreshLocalAlias(force: Bool = false) {
-        let servesBrowser = screenMirrorActive || (outputMode == .browser && videoOutputSwitch.isOn)
+        let servesBrowser = outputMode == .browser && videoOutputSwitch.isOn
         let address = running && activeHTTPPort != nil && servesBrowser && aliasSwitch.isOn
             ? ReceiverConfiguration.wifiIPv4Address() : nil
         guard force || address != aliasAddress else { return }
@@ -1113,7 +1113,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let mirrorLabel = UILabel(); mirrorLabel.text = CWL("iOS 屏幕镜像")
         mirrorLabel.font = .preferredFont(forTextStyle: .headline)
         let mirrorSubtitle = UILabel()
-        mirrorSubtitle.text = CWL("启用后不再投放 CarPlay，改为把 iPhone 整个屏幕投送到局域网浏览器")
+        mirrorSubtitle.text = CWL("启用后不再投放 CarPlay，改为把 iPhone 整个屏幕作为投屏源；是否输出到浏览器由「当前输出」决定")
         mirrorSubtitle.font = .preferredFont(forTextStyle: .footnote)
         mirrorSubtitle.textColor = .secondaryLabel; mirrorSubtitle.numberOfLines = 0
         let mirrorText = UIStackView(arrangedSubviews: [mirrorLabel, mirrorSubtitle])
@@ -2127,26 +2127,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
-        if iosScreenMirrorSwitch.isOn {
-            videoOutputSwitch.isEnabled = false
-            browserMapSwitch.isEnabled = false
-            videoOutputPortField.isEnabled = !running
-            secureVideoOutputPortField.isEnabled = !running
-            secureVideoOutputPortField.placeholder = String(defaultSecurePort)
-            portStatus.text = browserPortError ?? (running ? CWL("停止屏幕镜像后可修改端口。") : CWL("启动屏幕镜像后即可打开上方地址。"))
-            for card in [zeehoCard, ninebotCard, motorcycleCard, cfmotoCard, eylinkCard, tailingCard, carLinkCard, carLifeCard, airPlayCard] {
-                card.isHidden = true
-            }
-            browserCard.isHidden = false
-            refreshBrowserAddressLabels()
-            secureBrowserDisclosure.configuration?.image = UIImage(systemName: httpsExpanded ? "chevron.up" : "chevron.down")
-            secureBrowserDisclosure.accessibilityValue = httpsExpanded ? CWL("已展开") : CWL("已折叠")
-            secureBrowserRow.isHidden = !httpsExpanded
-            if !running {
-                browserViewersLabel.text = CWL("启动后最多 {1} 台同时观看。", [String(describing: VideoOutputServer.maximumViewers)])
-            }
-            return
-        }
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
         browserMapSwitch.isEnabled = !running
         for menu in [projectionMenu, dashboardMenu, ratioMenu, screenMenu] { menu.isEnabled = !running && !waitingForNetwork }
@@ -2159,7 +2139,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
-        portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
+        portStatus.text = browserPortError ?? (iosScreenMirrorSwitch.isOn
+            ? (running ? CWL("停止屏幕镜像后可修改端口。") : CWL("启动屏幕镜像后即可打开上方地址。"))
+            : (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。")))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
         zeehoCard.isHidden = !showsLocalOutput || outputMode.zeehoProfile == nil
         if !running {
@@ -2720,9 +2702,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("可以开始屏幕镜像") : CWL("可以开始连接")
         } catch {
             identity = nil
-            statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("屏幕镜像无需 MFi 身份") : CWL("尚未导入有效的 MFi 身份")
-            startButton.isEnabled = iosScreenMirrorSwitch.isOn
-            log(CWL("请通过 Documents/IdentityImport 导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
+            // Source-only builds have no bundled MFi identity; keep the launch screen calm.
+            // Native CarPlay reports the identity requirement when the user actually starts it.
+            statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("准备就绪（无需 MFi 身份）") : CWL("准备就绪")
+            startButton.isEnabled = iosScreenMirrorSwitch.isOn || projectionStyle.standalone
+            log(CWL("未载入 MFi 身份；如需使用本机 CarPlay，请将 certificate.p7b、leaf.cer、private.x963 放入 App/BundledIdentity，或通过 Documents/IdentityImport 导入。错误：{1}", [String(describing: error.localizedDescription)]))
             if importing { saveIdentityImportResult("failure: \(error.localizedDescription)") }
         }
     }
@@ -2793,13 +2777,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = CWL("请先连接 Wi-Fi，再启动屏幕镜像。")
             return
         }
-        if let error = browserPortError {
+        let servesBrowser = outputMode == .browser && videoOutputSwitch.isOn
+        if servesBrowser, let error = browserPortError {
             statusLabel.text = error
             revealSettings(output: true)
             return
         }
-        let outputPort: UInt16 = browserPort ?? 9888
-        let httpsPort: UInt16? = secureBrowserPort
+        let outputPort: UInt16? = servesBrowser ? (browserPort ?? 9888) : nil
+        let httpsPort: UInt16? = servesBrowser ? secureBrowserPort : nil
         var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
             ssid: ssidField.text ?? "", password: "", wifiChannel: 36, audioEnabled: false,
             videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
@@ -2820,7 +2805,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "stop.fill")
         statusLabel.text = CWL("正在启动屏幕镜像…")
         UIApplication.shared.isIdleTimerDisabled = true
-        log(CWL("iOS 屏幕镜像已启动，浏览器端口 {1}", [String(describing: outputPort)]))
+        log(CWL("iOS 屏幕镜像已启动，浏览器输出：{1}", [servesBrowser ? String(describing: outputPort ?? 9888) : CWL("已关闭")]))
         screenMirror.start(configuration: config)
         screenMirror.presentBroadcast(from: self)
     }
@@ -3559,23 +3544,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func modeChanged() {
         stopVogeTestPattern()
-        if iosScreenMirrorSwitch.isOn {
-            ensureInstrumentAutoStartTimer()
-            receiverBrowser.stop(); remoteTarget = nil
-            receiverPicker.isHidden = true
-            heading.attributedText = NSAttributedString(string: CWL("iOS 屏幕镜像"))
-            explanation.text = CWL("把 iPhone 整个屏幕投送到局域网浏览器，不再启动 CarPlay，也不需要 MFi 身份。")
-            connectionHelp.text = CWL("在同一 Wi-Fi 打开浏览器接收页；启动后请在系统弹窗中允许屏幕录制。")
-            refreshNetworkSummary()
-            refreshVideoOutputSummary()
-            iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
-            headUnitOutput.isEnabled = false
-            startButton.isEnabled = true
-            startButton.configuration?.image = UIImage(systemName: running ? "stop.fill" : "play.fill")
-            startButton.setTitle(running ? CWL("停止屏幕镜像") : CWL("启动屏幕镜像"), for: .normal)
-            statusLabel.text = running ? CWL("屏幕镜像运行中") : CWL("准备就绪（无需 MFi 身份）")
-            return
-        }
         iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
         ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
@@ -3606,10 +3574,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
         refreshNetworkSummary()
         refreshVideoOutputSummary()
-        startButton.isEnabled = projectionStyle.standalone || (identity != nil && !(local && unsupportedLocal))
-        startButton.configuration?.image = UIImage(systemName: "play.fill")
-        startButton.setTitle(remote ? CWL("连接到 iPad") : local ? CWL("启动本机 CarPlay") : CWL("启动 CarPlay 接收屏"), for: .normal)
-        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : remote ? CWL("请选择接收端") : CWL("准备就绪")
+        let mirrorMode = iosScreenMirrorSwitch.isOn
+        startButton.isEnabled = mirrorMode || projectionStyle.standalone || !(local && unsupportedLocal)
+        startButton.configuration?.image = UIImage(systemName: mirrorMode && running ? "stop.fill" : "play.fill")
+        startButton.setTitle(mirrorMode
+            ? (running ? CWL("停止屏幕镜像") : CWL("启动屏幕镜像"))
+            : (remote ? CWL("连接到 iPad") : local ? CWL("启动本机 CarPlay") : CWL("启动 CarPlay 接收屏")), for: .normal)
+        statusLabel.text = mirrorMode
+            ? (running ? CWL("屏幕镜像运行中") : CWL("准备就绪（无需 MFi 身份）"))
+            : (remote ? CWL("请选择接收端") : CWL("准备就绪"))
         if projectionStyle.standalone {
             startButton.setTitle(CWL("启动兼容模式"), for: .normal)
             explanation.text = unsupportedLocal ? unsupportedMessage : CWL("兼容模式独立运行，无需启动 CarPlay。动态测试画面可检查边距和流畅度，无需定位。")
@@ -3635,7 +3608,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         driveControl.isEnabled = value
         bluetoothSetupSwitch.isEnabled = value
         transportProbeButton.isEnabled = value
-        headUnitOutput.isEnabled = value && !iosScreenMirrorSwitch.isOn
+        headUnitOutput.isEnabled = value
         iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
         vogeTestPatternButton.isEnabled = value
         zeehoAddressField.isEnabled = value

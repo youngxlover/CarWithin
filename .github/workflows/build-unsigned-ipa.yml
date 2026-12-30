@@ -40,6 +40,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Stage optional authorized MFi identity
+        env:
+          MFI_IDENTITY_ARCHIVE_BASE64: ${{ secrets.MFI_IDENTITY_ARCHIVE_BASE64 }}
+        run: |
+          if [ -n "$MFI_IDENTITY_ARCHIVE_BASE64" ]; then
+            mkdir -p App/BundledIdentity
+            printf '%s' "$MFI_IDENTITY_ARCHIVE_BASE64" | base64 --decode > /tmp/mfi-identity.tar.gz
+            tar -xzf /tmp/mfi-identity.tar.gz -C App/BundledIdentity
+            rm -f /tmp/mfi-identity.tar.gz
+            test -f App/BundledIdentity/certificate.p7b
+            test -f App/BundledIdentity/leaf.cer
+            test -f App/BundledIdentity/private.x963
+          fi
       - name: Generate Xcode project and build IPA
         run: |
           args=()

@@ -16,9 +16,15 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
     private var receiveBuffer = Data()
     private var generation = UUID()
     private var active = false
+    private var browserOutputEnabled = false
     private var broadcastController: RPBroadcastController?
     private var broadcastSize: (width: Int, height: Int)?
     private var firstFrameSent = false
+
+    /// Matches the ScreenMirror app extension's PRODUCT_BUNDLE_IDENTIFIER in Tools/generate_project.py.
+    static var broadcastExtensionID: String? {
+        Bundle.main.bundleIdentifier.map { $0 + ".ScreenMirror" }
+    }
 
     var onLog: ((String) -> Void)?
     var onState: ((String) -> Void)?
@@ -33,14 +39,44 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
         generation = run
         firstFrameSent = false
         broadcastSize = nil
+        browserOutputEnabled = configuration.videoOutputPort != nil
         configureOutput(configuration)
         startListener(run: run)
-        DispatchQueue.main.async { [weak self] in self?.onState?(CWL("等待 CarWithin 屏幕镜像扩展连接…")) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.onState?(self.browserOutputEnabled
+                ? CWL("等待 CarWithin 屏幕镜像扩展连接…")
+                : CWL("等待 CarWithin 屏幕镜像扩展连接（浏览器输出已关闭）…"))
+        }
     }
 
+    /// Starts this app's own ReplayKit broadcast extension directly, without showing the
+    /// "choose an app to broadcast from" list that contains other apps' extensions.
     func presentBroadcast(from presenter: UIViewController) {
         guard active else { return }
-        RPBroadcastActivityViewController.load { [weak self] controller, error in
+        guard let extensionID = Self.broadcastExtensionID else {
+            onFailure?(CWL("无法确定屏幕镜像扩展的 Bundle ID。"))
+            return
+        }
+        let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 60, height: 60))
+        picker.preferredExtension = extensionID
+        picker.showsMicrophoneButton = false
+        picker.alpha = 0.01
+        presenter.view.addSubview(picker)
+        if let button = Self.firstButton(in: picker) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, self.active else { picker.removeFromSuperview(); return }
+                button.sendActions(for: .touchUpInside)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { picker.removeFromSuperview() }
+            }
+        } else {
+            picker.removeFromSuperview()
+            presentPreferredActivity(from: presenter, extensionID: extensionID)
+        }
+    }
+
+    private func presentPreferredActivity(from presenter: UIViewController, extensionID: String) {
+        RPBroadcastActivityViewController.load(withPreferredExtension: extensionID) { [weak self] controller, error in
             guard let self else { return }
             DispatchQueue.main.async {
                 guard self.active else { return }
@@ -55,10 +91,19 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
         }
     }
 
+    private static func firstButton(in view: UIView) -> UIButton? {
+        for subview in view.subviews {
+            if let button = subview as? UIButton { return button }
+            if let button = firstButton(in: subview) { return button }
+        }
+        return nil
+    }
+
     func stop() {
         active = false
         generation = UUID()
         firstFrameSent = false
+        browserOutputEnabled = false
         let controller = broadcastController
         broadcastController = nil
         if let connection {
@@ -102,6 +147,10 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
                 self?.onLog?(CWL("浏览器 {1} 持续卡顿（{2}），镜像模式不自动重启接收服务。",
                                  [String(describing: peer), String(describing: reason)]))
             }
+        }
+        guard browserOutputEnabled else {
+            onHTTPPort?(nil)
+            return
         }
         output.start(port: configuration.videoOutputPort ?? 9888,
                      securePort: configuration.secureVideoOutputPort,
@@ -177,6 +226,11 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
 
     private func handle(_ frame: ScreenMirrorWire.Frame) {
         guard active, frame.width > 0, frame.height > 0 else { return }
+        if !firstFrameSent {
+            firstFrameSent = true
+            DispatchQueue.main.async { [weak self] in self?.onFirstFrame?() }
+        }
+        guard browserOutputEnabled else { return }
         let codec: VideoCodec = frame.codec == 2 ? .h265 : .h264
         if broadcastSize?.width != frame.width || broadcastSize?.height != frame.height {
             broadcastSize = (frame.width, frame.height)
@@ -184,10 +238,6 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
                                reason: CWL("屏幕镜像画面尺寸 {1}×{2}", [String(describing: frame.width), String(describing: frame.height)]))
         }
         output.append(frame.accessUnit, codec: codec)
-        if !firstFrameSent {
-            firstFrameSent = true
-            DispatchQueue.main.async { [weak self] in self?.onFirstFrame?() }
-        }
     }
 
     func broadcastActivityViewController(
@@ -214,10 +264,10 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
         }
     }
 }
-
 #else
 /// Catalyst builds keep the same API surface; ReplayKit screen mirroring is iOS-only.
 final class ScreenMirrorSession {
+    static var broadcastExtensionID: String? { nil }
     var onLog: ((String) -> Void)?
     var onState: ((String) -> Void)?
     var onHTTPPort: ((UInt16?) -> Void)?
