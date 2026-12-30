@@ -93,7 +93,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     /// the sample buffer without rotating the pixels. Some iOS versions already swap the
     /// pixel dimensions while keeping the orientation tag, so avoid rotating twice.
     private static func sampleOrientation(_ sampleBuffer: CMSampleBuffer) -> Int32 {
-        guard let attachment = CMGetAttachment(sampleBuffer, RPVideoSampleOrientationKey as CFString, nil),
+        guard let attachment = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString,
+                                               attachmentModeOut: nil),
               let number = attachment as? NSNumber else { return 1 }
         let raw = number.intValue
         return [1, 3, 6, 8].contains(raw) ? Int32(raw) : 1
