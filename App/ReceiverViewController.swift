@@ -2820,7 +2820,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if let ratio = selectedAspectRatio {
                 let size = ReceiverConfiguration.fixedDisplaySize(area: cap.width * cap.height, ratio: ratio,
                                                                  maxWidth: 3840, maxHeight: 3840)
-                width = size.width; height = size.height
+                width = size.0; height = size.1
             } else {
                 width = cap.width; height = cap.height
             }
