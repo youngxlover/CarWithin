@@ -155,11 +155,11 @@ final class VideoOutputServer {
             if codecChanged {
                 self.resetStream(codec: codec, reason: reason)
             } else if dimensionsChanged {
-                if self.parameters.isComplete {
-                    self.format = try? FragmentedMP4.format(parameters: self.parameters,
-                                                            width: width, height: height, fps: fps)
-                    self.decoderRecord = try? self.parameters.decoderConfigurationRecord()
-                } else { self.format = nil; self.decoderRecord = nil }
+                // Resolution changes (such as a device rotation) produce new SPS/PPS/VPS in the
+                // next keyframe. Clear the stale parameter sets so the fresh access unit regenerates
+                // both the fMP4 initialization segment and the WebCodecs decoder description.
+                self.parameters = VideoParameterSets(codec: self.parameters.codec)
+                self.format = nil; self.decoderRecord = nil
                 self.gop.removeAll(); self.gopBytes = 0
                 for client in self.clients.values {
                     client.waitingForIDR = true

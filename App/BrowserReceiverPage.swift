@@ -516,11 +516,19 @@ function formatMSE(m){
   setStatus(m.name==='H.265'?'此浏览器不支持 H.265。请在 CarWithin 改用 H.264 后重启'+sourceLabel+'。':'此浏览器不支持当前 H.264。请试用 720P、30 FPS，或更新车机浏览器。','bad');
   // Retry slowly: once the iPhone switches codec this page recovers by itself.
   if(!retryTimer)retryTimer=setTimeout(()=>{retryTimer=0;boot()},15000);return}
- try{source=media.addSourceBuffer(mime)}catch(e){restart('无法创建解码器：'+e.message);return}
- source.mode='sequence';frameSeconds=(m.duration||1500)/(m.timescale||90000);
- source.addEventListener('updateend',afterUpdate);
- source.addEventListener('error',()=>restart('解码缓冲区错误'));
- setStatus(`正在解码 ${m.name}…`);armFirstFrameTimer(m);
+ const attach=()=>{
+  queue=[];keyTimes=[];nextPts=0;dropUntilKey=false;jumpOnKey=false;pendingJump=null;
+  try{source=media.addSourceBuffer(mime)}catch(e){restart('无法创建解码器：'+e.message);return}
+  source.mode='sequence';frameSeconds=(m.duration||1500)/(m.timescale||90000);
+  source.addEventListener('updateend',afterUpdate);
+  source.addEventListener('error',()=>restart('解码缓冲区错误'));
+  setStatus(`正在解码 ${m.name}…`);armFirstFrameTimer(m);
+ };
+ // A rotation or codec change sends a new format on the same connection. Replace the
+ // SourceBuffer instead of trying to add a second one to an already-open MediaSource.
+ if(media&&source){try{media.removeSourceBuffer(source)}catch(e){}source=null}
+ if(media&&media.readyState==='open'){attach();return}
+ teardownMSE();bootMSE(attach);
 }
 function onBinaryMSE(u){
  if(u.length<2)return;

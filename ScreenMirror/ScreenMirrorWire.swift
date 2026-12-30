@@ -24,6 +24,41 @@ enum ScreenMirrorWire {
         let accessUnit: Data
     }
 
+    /// Display settings sent from the main app to the upload extension over the loopback link.
+    /// They mirror CarWithin's own display controls (codec, resolution, frame rate, orientation).
+    struct Settings: Equatable {
+        var codec: UInt8 = 1          // 1 = H.264, 2 = H.265
+        var width: UInt16 = 0         // 0 = follow the native screen size
+        var height: UInt16 = 0
+        var fps: UInt16 = 30
+        var rotation: UInt8 = 0       // 0 = auto (follow device), 1 = force landscape, 2 = force portrait
+        var bitrate: UInt32 = 6_000_000
+
+        var commandLine: String {
+            "CONFIG codec=\(codec);w=\(width);h=\(height);fps=\(fps);rot=\(rotation);bps=\(bitrate)\n"
+        }
+
+        static func parse(line: String) -> Settings? {
+            guard line.hasPrefix("CONFIG ") else { return nil }
+            var value = Settings()
+            for field in line.dropFirst("CONFIG ".count).split(separator: ";") {
+                let parts = field.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                let key = String(parts[0]), raw = String(parts[1])
+                switch key {
+                case "codec": guard let n = UInt8(raw), n == 1 || n == 2 else { return nil }; value.codec = n
+                case "w": guard let n = UInt16(raw) else { return nil }; value.width = n
+                case "h": guard let n = UInt16(raw) else { return nil }; value.height = n
+                case "fps": guard let n = UInt16(raw), (1...120).contains(n) else { return nil }; value.fps = n
+                case "rot": guard let n = UInt8(raw), n <= 2 else { return nil }; value.rotation = n
+                case "bps": guard let n = UInt32(raw), (100_000...40_000_000).contains(n) else { return nil }; value.bitrate = n
+                default: break
+                }
+            }
+            return value
+        }
+    }
+
     static func makeFrame(accessUnit: Data, codec: UInt8, keyframe: Bool, width: Int, height: Int) -> Data? {
         let length = 6 + accessUnit.count
         guard length <= maximumBodyLength,

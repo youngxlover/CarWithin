@@ -2810,6 +2810,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log("无极 250RR · 已停止测试图案")
     }
 
+    /// Reuses CarWithin's own display controls for iOS screen mirroring: resolution, aspect
+    /// ratio, orientation, codec and frame rate. Auto mode (0×0) follows the native screen.
+    private func screenMirrorSettings() -> ScreenMirrorWire.Settings {
+        let cap = selectedResolution()
+        let portrait = orientationControl.selectedSegmentIndex == 1
+        var width = 0, height = 0
+        if sizeModeControl.selectedSegmentIndex == 1 {
+            if let ratio = selectedAspectRatio {
+                let size = ReceiverConfiguration.fixedDisplaySize(area: cap.width * cap.height, ratio: ratio,
+                                                                 maxWidth: 3840, maxHeight: 3840)
+                width = size.width; height = size.height
+            } else {
+                width = cap.width; height = cap.height
+            }
+            if portrait && width >= height { swap(&width, &height) }
+            if !portrait && height > width { swap(&width, &height) }
+            width = max(320, width / 2 * 2); height = max(320, height / 2 * 2)
+        }
+        return ScreenMirrorWire.Settings(
+            codec: codecControl.selectedSegmentIndex == 2 ? 2 : 1,
+            width: UInt16(width), height: UInt16(height),
+            fps: frameRateControl.selectedSegmentIndex == 2 ? 60 : 30,
+            rotation: 0, bitrate: 6_000_000)
+    }
+
     private func startScreenMirror() {
         view.endEditing(true)
         refreshNetworkAddresses()
@@ -2845,8 +2870,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "stop.fill")
         statusLabel.text = CWL("正在启动屏幕镜像…")
         UIApplication.shared.isIdleTimerDisabled = true
-        log(CWL("iOS 屏幕镜像已启动，浏览器输出：{1}", [servesBrowser ? String(describing: outputPort ?? 9888) : CWL("已关闭")]))
-        screenMirror.start(configuration: config)
+        let settings = screenMirrorSettings()
+        let format = settings.width > 0 && settings.height > 0
+            ? "\(settings.width)×\(settings.height)" : CWL("跟随屏幕")
+        log(CWL("iOS 屏幕镜像已启动，{1} · {2} FPS · {3} · 浏览器输出：{4}",
+                [format, String(describing: settings.fps), settings.codec == 2 ? "H.265" : "H.264",
+                 servesBrowser ? String(describing: outputPort ?? 9888) : CWL("已关闭")]))
+        screenMirror.start(configuration: config, settings: settings)
         screenMirror.presentBroadcast(from: self)
     }
 

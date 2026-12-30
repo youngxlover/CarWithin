@@ -20,6 +20,7 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
     private var broadcastController: RPBroadcastController?
     private var broadcastSize: (width: Int, height: Int)?
     private var firstFrameSent = false
+    private var settings = ScreenMirrorWire.Settings()
 
     /// Matches the ScreenMirror app extension's PRODUCT_BUNDLE_IDENTIFIER in Tools/generate_project.py.
     static var broadcastExtensionID: String? {
@@ -33,12 +34,13 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
     var onConnectionChanged: ((Bool) -> Void)?
     var onFailure: ((String) -> Void)?
 
-    func start(configuration: ReceiverConfiguration) {
+    func start(configuration: ReceiverConfiguration, settings: ScreenMirrorWire.Settings = ScreenMirrorWire.Settings()) {
         let run = UUID()
         active = true
         generation = run
         firstFrameSent = false
         broadcastSize = nil
+        self.settings = settings
         browserOutputEnabled = configuration.videoOutputPort != nil
         configureOutput(configuration)
         startListener(run: run)
@@ -152,9 +154,12 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
             onHTTPPort?(nil)
             return
         }
+        let fixedWidth = Int(settings.width), fixedHeight = Int(settings.height)
+        let initialWidth = fixedWidth >= 320 ? fixedWidth : 1280
+        let initialHeight = fixedHeight >= 320 ? fixedHeight : 720
         output.start(port: configuration.videoOutputPort ?? 9888,
                      securePort: configuration.secureVideoOutputPort,
-                     width: 1280, height: 720, fps: 30,
+                     width: initialWidth, height: initialHeight, fps: Int(settings.fps),
                      performance: configuration.browserPerformance,
                      showTouches: false, browserAudio: false,
                      sourceName: CWL("iOS 屏幕镜像"), touchEnabled: false)
@@ -193,6 +198,7 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
             switch state {
             case .ready:
                 self.onLog?(CWL("屏幕镜像扩展已连接（{1}）", [String(describing: newConnection.endpoint)]))
+                newConnection.send(content: Data(self.settings.commandLine.utf8), completion: .contentProcessed { _ in })
                 DispatchQueue.main.async { self.onConnectionChanged?(true) }
                 self.receiveFrames(on: newConnection, run: run)
             case .failed, .cancelled:
@@ -234,7 +240,7 @@ final class ScreenMirrorSession: NSObject, RPBroadcastActivityViewControllerDele
         let codec: VideoCodec = frame.codec == 2 ? .h265 : .h264
         if broadcastSize?.width != frame.width || broadcastSize?.height != frame.height {
             broadcastSize = (frame.width, frame.height)
-            output.reconfigure(width: frame.width, height: frame.height, fps: 30, codec: codec,
+            output.reconfigure(width: frame.width, height: frame.height, fps: Int(settings.fps), codec: codec,
                                reason: CWL("屏幕镜像画面尺寸 {1}×{2}", [String(describing: frame.width), String(describing: frame.height)]))
         }
         output.append(frame.accessUnit, codec: codec)
@@ -274,7 +280,7 @@ final class ScreenMirrorSession {
     var onFirstFrame: (() -> Void)?
     var onConnectionChanged: ((Bool) -> Void)?
     var onFailure: ((String) -> Void)?
-    func start(configuration: ReceiverConfiguration) {
+    func start(configuration: ReceiverConfiguration, settings: ScreenMirrorWire.Settings = ScreenMirrorWire.Settings()) {
         onFailure?(CWL("iOS 屏幕镜像仅支持 iPhone / iPad。"))
     }
     func presentBroadcast(from presenter: UIViewController) {}
