@@ -451,8 +451,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var aliasGeneration = UUID()
 
     private func refreshLocalAlias(force: Bool = false) {
-        let servesBrowser = outputMode == .browser && videoOutputSwitch.isOn
-        let address = running && activeHTTPPort != nil && servesBrowser && aliasSwitch.isOn
+        let address = running && activeHTTPPort != nil && outputMode == .browser && videoOutputSwitch.isOn && aliasSwitch.isOn
             ? ReceiverConfiguration.wifiIPv4Address() : nil
         guard force || address != aliasAddress else { return }
         let generation = UUID()
@@ -499,6 +498,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var audioRecoveryTask: UIBackgroundTaskIdentifier = .invalid
     private let keepAliveSwitch = UISwitch()
     private let iosScreenMirrorSwitch = UISwitch()
+    private let mirrorFlipSwitch = UISwitch()
+    private let mirrorFlipRow = UIStackView()
     private let screenMirror = ScreenMirrorSession()
     private var screenMirrorError: String?
     private var screenMirrorActive: Bool { iosScreenMirrorSwitch.isOn && running }
@@ -1142,7 +1143,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if self.running { self.stop() }
             self.modeChanged()
         }, for: .valueChanged)
-        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, versionNotice, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary, mirrorRow])
+        let flipLabel = UILabel(); flipLabel.text = CWL("横屏画面 180° 校正")
+        flipLabel.font = .preferredFont(forTextStyle: .footnote)
+        flipLabel.textColor = .secondaryLabel
+        mirrorFlipRow.axis = .horizontal; mirrorFlipRow.alignment = .center; mirrorFlipRow.spacing = 12
+        mirrorFlipRow.addArrangedSubview(flipLabel)
+        mirrorFlipRow.addArrangedSubview(mirrorFlipSwitch)
+        mirrorFlipRow.isHidden = true
+        mirrorFlipSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UserDefaults.standard.set(self.mirrorFlipSwitch.isOn, forKey: "iosScreenMirrorFlip180")
+        }, for: .valueChanged)
+        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, versionNotice, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary, mirrorRow, mirrorFlipRow])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
@@ -2179,9 +2191,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
-        portStatus.text = browserPortError ?? (iosScreenMirrorSwitch.isOn
-            ? (running ? CWL("停止屏幕镜像后可修改端口。") : CWL("启动屏幕镜像后即可打开上方地址。"))
-            : (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。")))
+        portStatus.text = browserPortError ?? (running ? CWL("停止 CarPlay 后可修改端口。") : CWL("启动 CarPlay 后即可打开上方地址。"))
         let showsLocalOutput = modeControl.selectedSegmentIndex != 2
         zeehoCard.isHidden = !showsLocalOutput || outputMode.zeehoProfile == nil
         if !running {
@@ -2739,14 +2749,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 log(CWL("已从内置资源载入 MFi 身份，ECDSA 自检通过"))
             }
             startButton.isEnabled = true
-            statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("可以开始屏幕镜像") : CWL("可以开始连接")
+            statusLabel.text = CWL("可以开始连接")
         } catch {
             identity = nil
-            // Source-only builds have no bundled MFi identity; keep the launch screen calm.
-            // Native CarPlay reports the identity requirement when the user actually starts it.
-            statusLabel.text = iosScreenMirrorSwitch.isOn ? CWL("准备就绪（无需 MFi 身份）") : CWL("准备就绪")
-            startButton.isEnabled = iosScreenMirrorSwitch.isOn || projectionStyle.standalone
-            log(CWL("未载入 MFi 身份；如需使用本机 CarPlay，请将 certificate.p7b、leaf.cer、private.x963 放入 App/BundledIdentity，或通过 Documents/IdentityImport 导入。错误：{1}", [String(describing: error.localizedDescription)]))
+            statusLabel.text = CWL("尚未导入有效的 MFi 身份"); startButton.isEnabled = false
+            log(CWL("请通过 Documents/IdentityImport 导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
             if importing { saveIdentityImportResult("failure: \(error.localizedDescription)") }
         }
     }
@@ -2832,7 +2839,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             codec: codecControl.selectedSegmentIndex == 2 ? 2 : 1,
             width: UInt16(width), height: UInt16(height),
             fps: frameRateControl.selectedSegmentIndex == 2 ? 60 : 30,
-            rotation: 0, bitrate: 6_000_000)
+            rotation: mirrorFlipSwitch.isOn ? 3 : 0, bitrate: 6_000_000)
     }
 
     private func startScreenMirror() {
@@ -3627,6 +3634,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func modeChanged() {
         stopVogeTestPattern()
         iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
+        mirrorFlipRow.isHidden = !iosScreenMirrorSwitch.isOn
+        mirrorFlipSwitch.isEnabled = !running && !waitingForNetwork
         ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
@@ -3656,15 +3665,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
         refreshNetworkSummary()
         refreshVideoOutputSummary()
-        let mirrorMode = iosScreenMirrorSwitch.isOn
-        startButton.isEnabled = mirrorMode || projectionStyle.standalone || !(local && unsupportedLocal)
-        startButton.configuration?.image = UIImage(systemName: mirrorMode && running ? "stop.fill" : "play.fill")
-        startButton.setTitle(mirrorMode
-            ? (running ? CWL("停止屏幕镜像") : CWL("启动屏幕镜像"))
-            : (remote ? CWL("连接到 iPad") : local ? CWL("启动本机 CarPlay") : CWL("启动 CarPlay 接收屏")), for: .normal)
-        statusLabel.text = mirrorMode
-            ? (running ? CWL("屏幕镜像运行中") : CWL("准备就绪（无需 MFi 身份）"))
-            : (remote ? CWL("请选择接收端") : CWL("准备就绪"))
+        startButton.isEnabled = projectionStyle.standalone || (identity != nil && !(local && unsupportedLocal))
+        startButton.configuration?.image = UIImage(systemName: "play.fill")
+        startButton.setTitle(remote ? CWL("连接到 iPad") : local ? CWL("启动本机 CarPlay") : CWL("启动 CarPlay 接收屏"), for: .normal)
+        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : remote ? CWL("请选择接收端") : CWL("准备就绪")
         if projectionStyle.standalone {
             startButton.setTitle(CWL("启动兼容模式"), for: .normal)
             explanation.text = unsupportedLocal ? unsupportedMessage : CWL("兼容模式独立运行，无需启动 CarPlay。动态测试画面可检查边距和流畅度，无需定位。")
@@ -3673,6 +3677,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             explanation.text = unsupportedMessage
             connectionHelp.text = nil
             statusLabel.text = CWL("当前系统暂不支持本机 CarPlay")
+        }
+        if iosScreenMirrorSwitch.isOn {
+            startButton.isEnabled = true
+            startButton.configuration?.image = UIImage(systemName: running ? "stop.fill" : "play.fill")
+            startButton.setTitle(running ? CWL("停止屏幕镜像") : CWL("启动屏幕镜像"), for: .normal)
+            statusLabel.text = running ? CWL("屏幕镜像运行中") : CWL("准备就绪（无需 MFi 身份）")
         }
         refreshCurrentNetwork(requestPermission: false)
     }
@@ -3692,6 +3702,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         transportProbeButton.isEnabled = value
         headUnitOutput.isEnabled = value
         iosScreenMirrorSwitch.isEnabled = !running && !waitingForNetwork
+        mirrorFlipRow.isHidden = !iosScreenMirrorSwitch.isOn
+        mirrorFlipSwitch.isEnabled = !running && !waitingForNetwork
         vogeTestPatternButton.isEnabled = value
         zeehoAddressField.isEnabled = value
         zeehoSEPlusAddressField.isEnabled = value
@@ -4212,6 +4224,8 @@ extension ReceiverViewController {
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
         iosScreenMirrorSwitch.isOn = defaults.bool(forKey: "iosScreenMirrorEnabled")
+        mirrorFlipSwitch.isOn = defaults.bool(forKey: "iosScreenMirrorFlip180")
+        mirrorFlipRow.isHidden = !iosScreenMirrorSwitch.isOn
         screenMirror.onLog = { [weak self] message in self?.log(message) }
         screenMirror.onState = { [weak self] message in self?.statusLabel.text = message }
         screenMirror.onHTTPPort = { [weak self] port in

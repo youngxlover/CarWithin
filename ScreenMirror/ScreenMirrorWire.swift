@@ -31,7 +31,7 @@ enum ScreenMirrorWire {
         var width: UInt16 = 0         // 0 = follow the native screen size
         var height: UInt16 = 0
         var fps: UInt16 = 30
-        var rotation: UInt8 = 0       // 0 = auto (follow device), 1 = force landscape, 2 = force portrait
+        var rotation: UInt8 = 0       // 0 = auto (follow device), 3 = additional 180° correction
         var bitrate: UInt32 = 6_000_000
 
         var commandLine: String {
@@ -50,7 +50,7 @@ enum ScreenMirrorWire {
                 case "w": guard let n = UInt16(raw) else { return nil }; value.width = n
                 case "h": guard let n = UInt16(raw) else { return nil }; value.height = n
                 case "fps": guard let n = UInt16(raw), (1...120).contains(n) else { return nil }; value.fps = n
-                case "rot": guard let n = UInt8(raw), n <= 2 else { return nil }; value.rotation = n
+                case "rot": guard let n = UInt8(raw), n <= 3 else { return nil }; value.rotation = n
                 case "bps": guard let n = UInt32(raw), (100_000...40_000_000).contains(n) else { return nil }; value.bitrate = n
                 default: break
                 }

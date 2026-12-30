@@ -89,15 +89,40 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     // MARK: - Orientation and sizing
 
-    /// ReplayKit attaches the video orientation (CGImagePropertyOrientation EXIF value) to
-    /// the sample buffer without rotating the pixels. Some iOS versions already swap the
-    /// pixel dimensions while keeping the orientation tag, so avoid rotating twice.
+    /// ReplayKit attaches the screen orientation (CGImagePropertyOrientation EXIF value) to
+    /// the sample buffer. Some iOS versions already swap the pixel dimensions, so the raw
+    /// tag cannot be applied blindly.
     private static func sampleOrientation(_ sampleBuffer: CMSampleBuffer) -> Int32 {
         guard let attachment = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString,
                                                attachmentModeOut: nil),
               let number = attachment as? NSNumber else { return 1 }
         let raw = number.intValue
         return [1, 3, 6, 8].contains(raw) ? Int32(raw) : 1
+    }
+
+    /// RPVideoSampleOrientationKey describes the screen's physical orientation, not the EXIF
+    /// transform that makes the stored pixels upright. ReplayKit's quarter turns are therefore
+    /// inverted (6 -> 8, 8 -> 6); applying them directly produces a 180-degree flip in
+    /// landscape. EXIF 3 is a real 180-degree turn and must be applied as-is.
+    private static func uprightExif(for raw: Int32, sourceIsPortrait: Bool) -> Int32 {
+        switch raw {
+        case 3: return 3
+        case 6: return sourceIsPortrait ? 8 : 1
+        case 8: return sourceIsPortrait ? 6 : 1
+        default: return 1
+        }
+    }
+
+    /// EXIF transforms form a 4-element rotation group (1 = 0°, 6 = 90°, 3 = 180°, 8 = 270°).
+    private static func combiningExif(_ base: Int32, extra180: Bool) -> Int32 {
+        guard extra180 else { return base }
+        switch base {
+        case 1: return 3
+        case 3: return 1
+        case 6: return 8
+        case 8: return 6
+        default: return base
+        }
     }
 
     private struct Geometry {
@@ -109,20 +134,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private func geometry(for source: CVPixelBuffer, exif: Int32, settings: ScreenMirrorWire.Settings) -> Geometry {
         let srcWidth = CVPixelBufferGetWidth(source)
         let srcHeight = CVPixelBufferGetHeight(source)
-        let wantsQuarterTurn = exif == 6 || exif == 8
-        var appliedExif = wantsQuarterTurn && srcWidth < srcHeight ? exif : 1
-        var uprightWidth = appliedExif == 1 ? srcWidth : srcHeight
-        var uprightHeight = appliedExif == 1 ? srcHeight : srcWidth
-        var uprightLandscape = uprightWidth >= uprightHeight
-
-        // Honor a forced landscape / portrait preference from CarWithin's orientation control.
-        if settings.rotation == 1 && !uprightLandscape {
-            appliedExif = 6
-            swap(&uprightWidth, &uprightHeight); uprightLandscape = true
-        } else if settings.rotation == 2 && uprightLandscape {
-            appliedExif = 6
-            swap(&uprightWidth, &uprightHeight); uprightLandscape = false
-        }
+        var appliedExif = Self.uprightExif(for: exif, sourceIsPortrait: srcWidth < srcHeight)
+        // Optional 180-degree correction from CarWithin's mirror options.
+        if settings.rotation == 3 { appliedExif = Self.combiningExif(appliedExif, extra180: true) }
+        var uprightWidth = (appliedExif == 6 || appliedExif == 8) ? srcHeight : srcWidth
+        var uprightHeight = (appliedExif == 6 || appliedExif == 8) ? srcWidth : srcHeight
+        let uprightLandscape = uprightWidth >= uprightHeight
 
         var width = Int(settings.width), height = Int(settings.height)
         if width < 320 || height < 320 {
@@ -140,7 +157,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private func preparedPixelBuffer(_ source: CVPixelBuffer, geometry: Geometry) -> CVPixelBuffer? {
         let srcWidth = CVPixelBufferGetWidth(source)
         let srcHeight = CVPixelBufferGetHeight(source)
-        let rotated = geometry.exif == 6 || geometry.exif == 8
+        let rotated = geometry.exif != 1
         if !rotated && srcWidth == geometry.width && srcHeight == geometry.height { return source }
         let format = CVPixelBufferGetPixelFormatType(source)
         if transferPixelBuffer == nil || transferWidth != geometry.width ||
